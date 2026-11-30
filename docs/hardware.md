@@ -125,6 +125,21 @@ Leave a slack loop in the wires so the panel can tilt all the way. The UNO firmw
 looks for the sensor at boot and every 2 s after, so the car runs the same without it.
 Its reading is the last field of `TEL` ([protocol/uart.md](../protocol/uart.md)).
 
+With the camera tilted down, the cone reaches the floor. On a bare floor, with the sensor
+about 11 cm up, it read:
+
+| Camera tilt | -40 | -30 | -20 | -10 | 0 |
+|---|---|---|---|---|---|
+| Laser reading | 18 cm | 24 cm | 34 cm | 56 cm | 150 cm |
+
+The UNO stops a forward move for the laser as well as for the ultrasonic sensor. A laser
+reading only counts when it is under the stop distance, isn't at least 3/4 of this table's
+floor distance for the tilt (straight lines between the columns) and was taken 500 ms or
+more after the tilt changed. The server keeps the same table in
+`server/src/scout/robot/ranging.py`, and a test checks that the two match. It reports a
+reading as the floor only when the camera looks down and the reading is from 3/4 to 3/2 of
+the floor distance.
+
 ## Power
 
 Two 18650 Li-ion cells (not included in the kit) in the holder on the shield. The kit has
@@ -136,7 +151,8 @@ no battery-level sensing; adding it takes two resistors and pin A3, which is kep
 
 - The camera and the distance sensors all face forward. Sideways and backward moves are
   blind.
-- The laser sensor tilts with the camera: tilted down, it measures the floor.
+- The laser sensor tilts with the camera: tilted down, it measures the floor, and below
+  about -10° it can't see anything further away than the floor.
 - There are no wheel encoders and no gyroscope, so distances and turn angles are
   estimates. Mecanum wheels slip, especially sideways.
 - The camera sits roughly 10–15 cm above the floor.

@@ -70,6 +70,21 @@ const uint16_t kLaserStallMs = 500;   // no measurement for this long: start the
 const uint16_t kLaserRetryMs = 2000;  // time between looks for a missing sensor
 const uint8_t kLaserMaxFailures = 3;  // failed exchanges in a row before the sensor counts as gone
 
+// The laser also stops forward moves (scout.h), but it tilts with the camera, so tilted
+// down it sees the floor. This is what it reads off a bare floor at the tilt settings
+// -40, -30, -20, -10 and 0 (measured on the AD176 on 2026-11-30, sensor about 11 cm above
+// the floor), with straight lines in between. Above level it doesn't see the floor.
+// laserSeesFloor (laser.h) uses it. server/src/scout/robot/ranging.py (LASER_FLOOR_CM)
+// has the same table, and the two must stay equal.
+const int8_t kLaserFloorFirstTilt = -40;
+const int8_t kLaserFloorTiltStep = 10;
+const uint8_t kLaserFloorPoints = 5;
+const uint8_t kLaserFloorCm[kLaserFloorPoints] = {18, 24, 34, 56, 150};
+// After a TILT the laser still points the old way for a while: the servo has to get
+// there and the sensor needs a measurement from the new angle. The obstacle stop ignores
+// the laser for this long after the tilt changes.
+const uint16_t kLaserTiltSettleMs = 500;
+
 }  // namespace scout
 
 #endif  // SCOUT_UNO_CONFIG_H

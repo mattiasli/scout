@@ -21,6 +21,7 @@ from typing import Literal
 import numpy as np
 
 from scout.robot.motion import duty_share
+from scout.robot.ranging import laser_floor_cm
 
 Wheels = tuple[float, float, float, float]  # FL, RL, FR, RR in percent
 ZERO: Wheels = (0.0, 0.0, 0.0, 0.0)
@@ -384,6 +385,24 @@ class World:
         if noise and self.physics.echo_noise_cm > 0:
             e = self.physics.echo_noise_cm
             d += self.rng.uniform(-e, e)
+        return max(2, round(d))
+
+    def laser(self, tilt: int) -> int | None:
+        """The laser on the camera's tilt panel, simplified: the nearest thing in a narrow
+        cone straight ahead, without noise, or the floor once the camera looks down at
+        least 10° (``scout.robot.ranging.laser_floor_cm``). None beyond 400 cm."""
+        p = self.car
+        r = self.physics.sensor_offset
+        ox = p.x + math.cos(p.heading) * r
+        oy = p.y + math.sin(p.heading) * r
+        angles = p.heading + np.radians(np.linspace(-2.0, 2.0, 3))
+        dist, _kind, _idx, _u = cast_rays(self.scene(), ox, oy, angles, include_cat=True)
+        d = float(dist.min())
+        floor = laser_floor_cm(tilt) if tilt <= -10 else None
+        if floor is not None and floor < d:
+            d = floor
+        if not math.isfinite(d) or d > 400:
+            return None
         return max(2, round(d))
 
     def line_sensors(self) -> list[int]:

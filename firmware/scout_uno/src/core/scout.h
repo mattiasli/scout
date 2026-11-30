@@ -42,7 +42,7 @@ class Scout {
  private:
   struct Motion {
     uint16_t seq;         // 0 when nothing runs (hosts number requests from 1)
-    bool watchObstacle;   // a MOVE with vx > 0
+    bool watchObstacle;   // a MOVE with vx > 0: both distance sensors are watched
     uint16_t durationMs;
     uint32_t startMs;
     int16_t cmStart;
@@ -53,7 +53,7 @@ class Scout {
   void onMove(uint16_t seq, uint32_t now);
   void onTest(uint16_t seq, uint32_t now);
   void onStop(uint16_t seq, uint32_t now);
-  void onTilt(uint16_t seq);
+  void onTilt(uint16_t seq, uint32_t now);
   void onConf(uint16_t seq);
   bool intArgs(int32_t* values, uint8_t count) const;
 
@@ -63,7 +63,8 @@ class Scout {
   void reportEnd(const Motion& ended, const char* reason, uint32_t now);
   void output(const MotorOutput& out);
   bool obstacleAt(int16_t cm) const;
-  void setTilt(int8_t deg);
+  bool laserObstacle(uint32_t now) const;
+  void setTilt(int8_t deg, uint32_t now);
 
   void sendAck(uint16_t seq);
   void sendAck(uint16_t seq, int32_t value);
@@ -80,6 +81,7 @@ class Scout {
   uint8_t minPwm_;
   uint16_t linkMs_;
   int8_t tilt_;
+  uint32_t tiltChangedMs_;  // when the servo was last sent somewhere new
   uint32_t lastRxMs_;   // last valid frame from the host
   uint32_t nextTelMs_;
 };

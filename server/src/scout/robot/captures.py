@@ -115,8 +115,11 @@ class CaptureStore:
         note: str | None = None,
         cm: int | None = None,
         heading_deg: float | None = None,
+        laser_cm: int | None = None,
     ) -> tuple[dict[str, Any], int]:
-        """Save the next photo; returns its meta entry and the new photo count."""
+        """Save the next photo; returns its meta entry and the new photo count. ``cm`` is
+        the ultrasonic front distance, ``laser_cm`` the laser's distance to the middle of
+        the picture."""
         with self._lock:
             path = self.directory(capture_id)
             meta = self.read_meta(capture_id)
@@ -132,6 +135,7 @@ class CaptureStore:
                 "time": _now(),
                 "note": note,
                 "cm": cm,
+                "laser_cm": laser_cm,
                 "heading_deg": None if heading_deg is None else round(float(heading_deg), 1),
                 "width": width,
                 "height": height,

@@ -27,11 +27,13 @@ Steps:
   wholly in the picture, and by width once it's cut off at the top or bottom, because
   its height then says more about the tilt than the distance. The width is corrected
   for how high the camera looks. Apparent size is inversely proportional to distance,
-  so ``target / size`` is how many times the target distance away it is. The step
-  drives ``drive_gain`` of the difference, at most ``max_step_cm``.
-* **Safety.** Forward is never commanded when the ultrasonic reads within
-  ``obst_cm + clearance_cm``, and a step never goes past that. The UNO's own obstacle
-  stop backs this up. Backing off is blind, so it is kept short.
+  so ``target / size`` is how many times the target distance away it is. When the laser
+  is measuring the target (``laser_distance``), its reading replaces the size cue: it is
+  exact where the size cue assumes an adult or a cat. The step drives ``drive_gain`` of
+  the difference, at most ``max_step_cm``.
+* **Safety.** Forward is never commanded when either distance sensor sees something
+  within ``obst_cm + clearance_cm``, and a step never goes past that. The UNO's own
+  obstacle stop backs this up. Backing off is blind, so it is kept short.
 * **Searching.** When the target is out of sight (``Search``), it looks where it went:
   turns towards the side it left by, tilts if it left at the top or bottom, or, if it
   vanished in the middle of the picture, looks again and then drives a short way
@@ -93,6 +95,9 @@ class FollowTuning:
     top_edge: float = 0.02  # a box starting above this is cut off at the top
     bottom_edge: float = 0.97  # one ending below this is cut off at the bottom
     clearance_cm: int = 10
+    # The laser's reading counts as the distance to the target only if it is within this
+    # factor of the distance the target's size suggests (laser_distance).
+    laser_agreement: float = 1.5
     # Searching. Turns overlap: the picture is about 81° across.
     search_turn_deg: float = 40.0
     search_deg: float = 360.0  # turned without finding it, it gives up
@@ -212,14 +217,17 @@ def plan(
     tilt_scale: float = 1.0,
     tuning: FollowTuning | None = None,
     hold: str | None = None,
+    laser_cm: int | None = None,
 ) -> FollowStep:
     """The next step towards ``target``, from a picture taken at a standstill with the
     camera tilt set to ``tilt_deg``. The camera's real angle is ``tilt_deg * tilt_scale``
     (a hobby servo turns a little more or less than it's told); the step's tilt is a
-    setting again. ``hold``, when given, says why it mustn't drive now: it still turns and
-    tilts to keep the target in view, but holds where it would drive."""
+    setting again. ``cm`` is the nearest thing either distance sensor sees ahead and
+    ``laser_cm`` the laser's reading taken where the picture was (None if there isn't
+    one). ``hold``, when given, says why it mustn't drive now: it still turns and tilts to
+    keep the target in view, but holds where it would drive."""
     t = tuning or FollowTuning()
-    move = _move(target, cm, settings, hfov_deg, tilt_deg * tilt_scale, t)
+    move = _move(target, cm, settings, hfov_deg, tilt_deg * tilt_scale, t, laser_cm)
     if hold is not None and move.vx:
         move = _hold(hold)
     tilt, tilt_why = _tilt(target, tilt_deg, tilt_scale, hfov_deg, t)
@@ -244,6 +252,27 @@ def _size(
     return target.height, t.target_height, t.target_height_cm, "height"
 
 
+def laser_distance(
+    target: Detection, laser_cm: int | None, size_cm: float, tilt_deg: float, t: FollowTuning
+) -> float | None:
+    """The laser's distance to ``target`` across the floor, if the laser is measuring it.
+
+    The laser points where the camera points, over a cone about a third of the picture
+    across, so it can only be measuring the target when the target's box covers the
+    middle of the picture. Even then the cone can reach past a narrow target to whatever
+    is behind it, so the reading must also agree with ``size_cm``, the distance the
+    target's size suggests, within a factor of ``laser_agreement``. ``tilt_deg`` is the
+    camera's real angle."""
+    if laser_cm is None or laser_cm <= 0 or size_cm <= 0:
+        return None
+    if not (target.x0 < 0.5 < target.x1 and target.y0 < 0.5 < target.y1):
+        return None
+    across = laser_cm * math.cos(math.radians(tilt_deg))
+    if not size_cm / t.laser_agreement <= across <= size_cm * t.laser_agreement:
+        return None
+    return across
+
+
 def looks_far(
     target: Detection, *, hfov_deg: float, tilt_deg: float = 0.0, tuning: FollowTuning | None = None
 ) -> bool:
@@ -261,6 +290,7 @@ def _move(
     hfov_deg: float,
     tilt_deg: float,
     t: FollowTuning,
+    laser_cm: int | None = None,
 ) -> FollowStep:
     name = target.label
     angle = bearing_deg(target, hfov_deg, tilt_deg)
@@ -280,8 +310,13 @@ def _move(
     if size <= 0:
         return _hold(f"the {name}'s box is empty")
     ratio = goal / size  # its distance / the target distance
+    measure = f"{cue} {size:.2f}"
+    measured = laser_distance(target, laser_cm, ratio * goal_cm, tilt_deg, t)
+    if measured is not None:
+        ratio = measured / goal_cm
+        measure = f"laser {measured:.0f} cm"
     if abs(ratio - 1) <= t.size_deadband:
-        return _hold(f"the {name} is centred and about the right distance away ({cue} {size:.2f})")
+        return _hold(f"the {name} is centred and about the right distance away ({measure})")
 
     step_cm = abs(ratio - 1) * goal_cm * t.drive_gain
     if ratio > 1:  # too far
@@ -293,12 +328,12 @@ def _move(
         step_cm = min(step_cm, t.max_step_cm)
         rate = settings.forward_cm_per_s * speed_share(t.drive_speed, settings.min_pwm)
         ms = max(t.min_drive_ms, round(step_cm / rate * 1000))
-        why = f"forward about {step_cm:.0f} cm: the {name} looks far ({cue} {size:.2f})"
+        why = f"forward about {step_cm:.0f} cm: the {name} looks far ({measure})"
         return FollowStep(t.drive_speed, 0, ms, why)
     step_cm = min(step_cm, t.max_back_cm)
     rate = settings.forward_cm_per_s * speed_share(t.back_speed, settings.min_pwm)
     ms = max(t.min_drive_ms, round(step_cm / rate * 1000))
-    why = f"back about {step_cm:.0f} cm: the {name} looks close ({cue} {size:.2f})"
+    why = f"back about {step_cm:.0f} cm: the {name} looks close ({measure})"
     return FollowStep(-t.back_speed, 0, ms, why)
 
 

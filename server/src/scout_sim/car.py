@@ -130,6 +130,7 @@ class SimCar:
         self.welcome: dict[str, Any] | None = None
         self.connected = asyncio.Event()
         self.welcomed = asyncio.Event()
+        self._tel_now = asyncio.Event()  # a run started: send telemetry at once
         self.connections = 0
         self.close_codes: list[int | None] = []
         self.refusals: list[int] = []
@@ -349,9 +350,9 @@ class SimCar:
             "up": int(time.monotonic() - self.boot),
         }
         if uno_ok:
-            # The laser on the tilt panel, simplified: what's straight ahead, without the
-            # ultrasonic's noise (and without using up random numbers).
-            laser = self.world.ultrasonic(noise=False)
+            # The laser on the tilt panel (World.laser), without the ultrasonic's noise
+            # (and without using up random numbers).
+            laser = self.uno.laser()
             tel["laser"] = -1 if laser is None else laser
         return tel
 
@@ -384,13 +385,16 @@ class SimCar:
     async def _tel_loop(self) -> None:
         cfg = self.config
         while True:
+            # Like the ESP32 (Car::sendTelemetry): the next frame is due one interval after
+            # this one, at the rate for whether the car was moving when this one went out,
+            # or at once when a run starts (Car::handleMove). So the first frame after a
+            # move comes within the moving interval.
+            interval = cfg.tel_moving_interval_s if self.uno.moving else cfg.tel_interval_s
+            self._tel_now.clear()
             await self._send(self._tel())
-            sent = time.monotonic()
-            while True:
-                await asyncio.sleep(0.05)
-                interval = cfg.tel_moving_interval_s if self.uno.moving else cfg.tel_interval_s
-                if time.monotonic() - sent >= interval:
-                    break
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(interval):
+                    await self._tel_now.wait()
 
     async def _silence_watch(self, ws: ClientConnection) -> None:
         limit = self.config.server_silence_s
@@ -475,6 +479,7 @@ class SimCar:
         started = self.uno.run is not None and self.uno.run.request_id == request_id
         if started:
             self._watch_done(request_id, kind, ms)
+            self._tel_now.set()
         await self._reply(kind, {"t": "ack", "id": request_id})
         for done in dones:
             await self._report(done)
@@ -515,7 +520,7 @@ class SimCar:
         if self.faults.uno_offline:
             await self._uno_error("tilt", request_id)
             return
-        applied = self.uno.set_tilt(deg)
+        applied = self.uno.set_tilt(deg, time.monotonic())
         self.uno.host_frame(time.monotonic())
         await self._reply("tilt", {"t": "ack", "id": request_id, "deg": applied})
 

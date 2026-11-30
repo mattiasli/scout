@@ -32,6 +32,10 @@ These hold whatever the host sends:
 - **Every move ends by itself.** `MOVE` runs at most 5000 ms and `TEST` at most 2000 ms.
 - **Obstacle stop.** A `MOVE` with `vx > 0` doesn't start, or stops, when the front
   distance is below `OBST` (default 15 cm). No echo (`-1`) counts as "nothing ahead".
+  The laser counts too, except for a reading that may be only the floor at the current
+  tilt (`kLaserFloorCm` in `config.h`) and for 500 ms after the tilt changes. Laser codes
+  (`-1`, `-2`, `-3`) count as "nothing ahead". `DONE` reports the ultrasonic distances
+  either way.
 - **Link watchdog.** While anything moves, no valid request from the host for `LINKMS`
   (default 1000 ms) stops it with `DONE ... LINK`. Hosts send `PING` every 250-300 ms.
 - **Bad frames move nothing.** A frame that fails the CRC or any other check is dropped
@@ -64,8 +68,13 @@ These hold whatever the host sends:
   kept for 250 ms, then `TEL` says `-1`. Three failed I²C exchanges in a row, or a sensor
   that keeps not measuring, count as no sensor (`-2`), and it's looked for again every
   2 s. I²C runs at 100 kHz (the level shifter on the sensor board is too slow for
-  400 kHz) with a 5 ms timeout, so a stuck bus can't stall `loop()`. The laser doesn't
-  stop moves; the obstacle stop uses the ultrasonic only.
+  400 kHz) with a 5 ms timeout, so a stuck bus can't stall `loop()`.
+- **Laser and the obstacle stop.** A laser reading of 0 cm is not counted (the sensor
+  can't measure closer than about 4 cm, so 0 is no real distance). The floor table was
+  measured with the sensor about 11 cm above the floor; a reading at least 3/4 of the
+  floor distance for the tilt is taken to be the floor. The 500 ms after a tilt change
+  cover the servo's travel and a fresh measurement from the new angle. The tilt at boot
+  counts as a change.
 - **`ms_ran` in `DONE`** is the real time between motors on and motors off (it can be a
   millisecond over `ms`).
 - **Reset flags.** `BOOT` reports `MCUSR` as read at reset. The stock UNO bootloader

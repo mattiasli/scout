@@ -176,3 +176,43 @@ TEST(laser_stuck_for_good_counts_as_missing) {
   r.tick(3 * (scout::kLaserStallMs + 50));
   CHECK_EQ(r.laser.cm(), scout::kLaserMissing);
 }
+
+// ---------------------------------------------------------------- the floor
+
+TEST(laser_floor_at_the_table_points) {
+  // A reading at least 3/4 of the way to the floor can be the floor.
+  CHECK(scout::laserSeesFloor(18, -40));  // the floor itself
+  CHECK(scout::laserSeesFloor(14, -40));  // 56 >= 54
+  CHECK(!scout::laserSeesFloor(13, -40));
+  CHECK(scout::laserSeesFloor(18, -30));  // floor 24: 72 >= 72
+  CHECK(!scout::laserSeesFloor(17, -30));
+  CHECK(scout::laserSeesFloor(26, -20));  // floor 34: 104 >= 102
+  CHECK(!scout::laserSeesFloor(25, -20));
+  CHECK(scout::laserSeesFloor(42, -10));  // floor 56: 168 >= 168
+  CHECK(!scout::laserSeesFloor(41, -10));
+  CHECK(scout::laserSeesFloor(113, 0));  // floor 150: 452 >= 450
+  CHECK(!scout::laserSeesFloor(112, 0));
+  CHECK(scout::laserSeesFloor(400, -20));  // past the floor is the floor too
+}
+
+TEST(laser_floor_in_between_is_a_straight_line) {
+  // -5: 56 + (150 - 56) * 5 / 10 = 103, so from 77.25 cm.
+  CHECK(scout::laserSeesFloor(78, -5));
+  CHECK(!scout::laserSeesFloor(77, -5));
+  // -35: 18 + (24 - 18) * 5 / 10 = 21, so from 15.75 cm.
+  CHECK(scout::laserSeesFloor(16, -35));
+  CHECK(!scout::laserSeesFloor(15, -35));
+  // -12: 34 + (56 - 34) * 8 / 10 = 51 (whole cm, rounded down), so from 38.25 cm.
+  CHECK(scout::laserSeesFloor(39, -12));
+  CHECK(!scout::laserSeesFloor(38, -12));
+}
+
+TEST(laser_floor_below_the_table_and_above_level) {
+  // Below the table counts as its lowest tilt.
+  CHECK(scout::laserSeesFloor(14, -50));
+  CHECK(!scout::laserSeesFloor(13, -50));
+  // Above level the laser never sees the floor.
+  CHECK(!scout::laserSeesFloor(1, 1));
+  CHECK(!scout::laserSeesFloor(500, 5));
+  CHECK(!scout::laserSeesFloor(10, 40));
+}

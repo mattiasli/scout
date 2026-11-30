@@ -52,6 +52,16 @@ class RobotConfig:
     look_around_speed: int = 50
     settle_s: float = 0.15
 
+    # Distance readings. The car sends telemetry every 200 ms while it moves and every
+    # second while it stands still. After a tilt, the servo and the laser need about
+    # laser_settle_s before the laser reads along the new line of sight. Results that
+    # report a distance wait for telemetry sent after that, with the car standing still:
+    # up to ranging_after_move_s after a move or turn (the next frame usually comes within
+    # 400 ms) and up to ranging_wait_s for look, find and captures.
+    laser_settle_s: float = 0.5
+    ranging_after_move_s: float = 0.6
+    ranging_wait_s: float = 1.3
+
     # Capture orbit. "split" uses only pure moves (rotate half a step, strafe the chord,
     # rotate the other half), which the two-PWM-pin shield drives exactly. "blend" strafes
     # and rotates in one move, a true arc, but needs per-wheel speed control.

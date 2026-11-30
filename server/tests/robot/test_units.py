@@ -292,6 +292,7 @@ def test_capture_store(tmp_path: Path) -> None:
         "time": meta["photos"][1]["time"],
         "note": None,
         "cm": None,
+        "laser_cm": None,
         "heading_deg": None,
         "width": 64,
         "height": 48,
