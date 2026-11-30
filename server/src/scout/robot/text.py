@@ -27,12 +27,27 @@ def cm_text(cm: int | None) -> str:
     return "no echo" if cm is None else f"{cm} cm"
 
 
-def reason_phrase(reason: str | None, cm_start: int | None, cm_end: int | None, ms: int) -> str:
-    """What happened to a move, in words."""
+def laser_text(laser_cm: int | None, *, floor: bool = False) -> str:
+    """The laser's reading in words, as the second half of a sentence."""
+    if laser_cm is None:
+        return "the laser sees nothing in range"
+    if floor:
+        return f"the laser reads {laser_cm} cm, which is the floor (the camera is tilted down)"
+    return f"the laser reads {laser_cm} cm to the middle of the picture"
+
+
+def reason_phrase(
+    reason: str | None, cm_start: int | None, cm_end: int | None, ms: int, laser_cm: int | None = None
+) -> str:
+    """What happened to a move, in words. ``laser_cm`` is the laser's reading after the
+    move when it is something ahead (not the floor): the motor board stops for either
+    sensor, so an obstacle stop names the nearer reading."""
     if reason == "time":
         return "completed"
     if reason == "obstacle":
         cm = cm_end if cm_end is not None else cm_start
+        if laser_cm is not None and (cm is None or laser_cm < cm):
+            cm = laser_cm
         where = f"something {cm} cm ahead" if cm is not None else "something too close ahead"
         return f"didn't move: {where}" if ms == 0 else f"stopped early: {where}"
     if reason == "stopped":

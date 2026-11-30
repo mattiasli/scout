@@ -330,7 +330,16 @@ async def test_capture_photo_files_and_meta(harness: Harness) -> None:
     assert [p["file"] for p in meta["photos"]] == ["001.jpg", "002.jpg"]
     assert meta["photos"][1]["note"] == "the front door"
     assert meta["photos"][0]["note"] is None
-    assert set(meta["photos"][0]) == {"file", "time", "note", "cm", "heading_deg", "width", "height"}
+    assert set(meta["photos"][0]) == {
+        "file",
+        "time",
+        "note",
+        "cm",
+        "laser_cm",
+        "heading_deg",
+        "width",
+        "height",
+    }
     assert (meta["photos"][0]["width"], meta["photos"][0]["height"]) == (2048, 1536)
     q = [m["q"] for m in harness.cars[0].received if m.get("t") == "snap"]
     assert q == [10, 10]
@@ -398,7 +407,7 @@ async def test_capture_orbit_split(robot_config: RobotConfig, harness: Harness) 
 
 
 async def test_capture_orbit_backs_off_a_deep_object(robot_config: RobotConfig, harness: Harness) -> None:
-    """A wider post: on its far side the car comes within 14 cm of it, below the 15 cm
+    """A wider post: on its far side the car comes within 13 cm of it, below the 15 cm
     obstacle distance. That is the orbit's own geometry (the circle is centred on the
     surface the car faces), not something in the way, so the car backs onto the circle
     and carries on."""
@@ -408,11 +417,15 @@ async def test_capture_orbit_backs_off_a_deep_object(robot_config: RobotConfig, 
     data = result.data
     assert data["result"] == "completed", data
     assert data["photo_count"] == 4
+    assert data["radius_from"] == "laser"
     readings = [m["cm_end"] for m in car.sent if m.get("t") == "done"]
-    assert min(readings) == 14 < harness.settings["car-1"].obst_cm
-    # Back on the circle, within the sensor's noise.
-    assert all(abs(p["distance_cm"] - 25) <= 1 for p in data["photos"]), data["photos"]
-    assert corrections(car) == [-30, -30, -30]
+    assert 10 <= min(readings) < harness.settings["car-1"].obst_cm
+    # On the circle, within the correction's 4 cm tolerance. At the sides the laser, which
+    # measures to the middle of the picture, reads 22 cm where the ultrasonic's wider
+    # cone reads 20, so only the far side needs backing off.
+    assert all(abs(p["distance_cm"] - 25) <= 4 for p in data["photos"]), data["photos"]
+    assert all(p["laser_cm"] == p["distance_cm"] for p in data["photos"]), data["photos"]
+    assert corrections(car) == [-30]
     assert_facing_post(car.world, 30, 52)
 
 

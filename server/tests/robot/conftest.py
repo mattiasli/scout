@@ -54,6 +54,7 @@ def fast_config(**overrides: Any) -> RobotConfig:
         follow_stream_secs=3,
         follow_stream_resend_s=1.5,
         camera_tilt_scale=1.0,  # the simulated servo turns exactly as far as it's told
+        laser_settle_s=0.1,  # the simulated laser reads along the new tilt at once
     )
     for key, value in overrides.items():
         setattr(cfg, key, value)

@@ -53,6 +53,25 @@ int pwmFor(int percent, int minPwm = 90) {
   return scout::percentToPwm(static_cast<uint8_t>(percent), static_cast<uint8_t>(minPwm));
 }
 
+// A booted rig with a laser fitted from the start, already measuring `cm`, past the
+// settle time of the boot's tilt, with everything sent so far cleared. The ultrasonic
+// sees nothing unless a test says so.
+struct LaserFitted : Rig {
+  explicit LaserFitted(int cm) : Rig(true) {
+    hw.laser.present = true;
+    hw.laser.mm = static_cast<uint16_t>(cm * 10);
+    tick(1000);
+    take();
+    hw.log.clear();
+  }
+
+  // The laser measures `cm` from now on; waits for the next measurement to come in.
+  void laserTo(int cm) {
+    hw.laser.mm = static_cast<uint16_t>(cm * 10);
+    tick(scout::kLaserPeriodMs + 2 * scout::kLaserPollMs);
+  }
+};
+
 }  // namespace
 
 // ---------------------------------------------------------------- boot
@@ -410,6 +429,164 @@ TEST(obstacle_is_only_checked_while_vx_is_positive) {
     r.tick();
     CHECK_SENT(r, "DONE,1,TIME,5,5,500");
   }
+}
+
+// ---------------------------------------------------------------- laser obstacle stop
+
+TEST(laser_stops_a_forward_move_the_ultrasonic_misses) {
+  LaserFitted r(80);
+  CHECK_EQ(r.car.laserCm(), 80);
+  r.hw.setDistanceCm(200);  // the ultrasonic sees the far wall
+  r.settleRange();
+  r.take();
+  const uint32_t start = r.now;
+  r.rx("MOVE,1,40,0,0,3000");
+  r.tick(100);
+  CHECK_EQ(r.car.runningSeq(), 1u);
+  r.laserTo(12);  // something at camera height, a table edge say
+  std::vector<Sent> sent = r.take();
+  CHECK_EQ(sent.size(), 2u);
+  if (sent.size() == 2) {
+    CHECK_EQ(sent[0].text(), "ACK,1");
+    CHECK_EQ(sent[1].type, "DONE");
+    CHECK_EQ(sent[1].arg(0), "OBST");
+    CHECK_EQ(sent[1].arg(1), "200");  // DONE keeps the ultrasonic distances
+    CHECK_EQ(sent[1].arg(2), "200");
+    CHECK_EQ(sent[1].arg(3), std::to_string(sent[1].at - start));
+  }
+  CHECK_EQ(r.car.laserCm(), 12);
+  CHECK_EQ(static_cast<int>(r.hw.bits), 0);
+  CHECK_EQ(r.car.runningSeq(), 0u);
+}
+
+TEST(laser_blocks_a_forward_move_from_starting) {
+  LaserFitted r(10);
+  CHECK_EQ(r.car.laserCm(), 10);
+  r.rx("MOVE,2,30,0,0,1000");
+  CHECK_SENT(r, "ACK,2", "DONE,2,OBST,-1,-1,0");
+  CHECK(!motorsDriven(r.hw));
+  CHECK_EQ(r.car.runningSeq(), 0u);
+}
+
+TEST(laser_threshold_is_strictly_below_obst) {
+  LaserFitted r(15);  // default OBST is 15: not closer, so it runs
+  r.rx("MOVE,1,30,0,0,300");
+  CHECK_SENT(r, "ACK,1");
+  CHECK_EQ(r.car.runningSeq(), 1u);
+  r.laserTo(14);
+  std::vector<Sent> sent = r.take();
+  CHECK_EQ(sent.size(), 1u);
+  if (sent.size() == 1) {
+    CHECK_EQ(sent[0].type, "DONE");
+    CHECK_EQ(sent[0].arg(0), "OBST");
+  }
+  CHECK_EQ(r.car.runningSeq(), 0u);
+}
+
+TEST(laser_ignores_the_floor_but_not_something_closer) {
+  LaserFitted r(100);
+  r.rx("TILT,1,-40");
+  r.rx("CONF,2,OBST,20");
+  r.laserTo(16);  // the floor at -40 is 18 cm: 16 can be the floor
+  r.tick(scout::kLaserTiltSettleMs);
+  CHECK_EQ(r.car.laserCm(), 16);
+  r.take();
+  r.rx("MOVE,3,30,0,0,2000");
+  CHECK_SENT(r, "ACK,3");
+  CHECK_EQ(r.car.runningSeq(), 3u);
+  r.tick(100);
+  CHECK_SENT(r);
+  r.laserTo(10);  // well short of the floor: something in the way
+  std::vector<Sent> sent = r.take();
+  CHECK_EQ(sent.size(), 1u);
+  if (sent.size() == 1) {
+    CHECK_EQ(sent[0].type, "DONE");
+    CHECK_EQ(sent[0].arg(0), "OBST");
+  }
+  CHECK_EQ(r.car.runningSeq(), 0u);
+}
+
+TEST(laser_at_the_lowest_tilt_still_stops_for_something_close) {
+  LaserFitted r(100);
+  r.rx("TILT,1,-40");
+  r.laserTo(10);  // 10 cm at -40 isn't the floor, and is under the default 15
+  r.tick(scout::kLaserTiltSettleMs);
+  r.take();
+  r.rx("MOVE,2,30,0,0,500");
+  CHECK_SENT(r, "ACK,2", "DONE,2,OBST,-1,-1,0");
+}
+
+TEST(laser_waits_for_the_tilt_to_settle) {
+  LaserFitted r(100);
+  const uint32_t tilted = r.now;
+  r.rx("TILT,1,10");
+  r.laserTo(10);
+  CHECK_EQ(r.car.laserCm(), 10);
+  r.take();
+  r.rx("MOVE,2,30,0,0,2000");  // the reading may still be from the old angle
+  CHECK_SENT(r, "ACK,2");
+  CHECK_EQ(r.car.runningSeq(), 2u);
+  const uint32_t started = r.now;
+  r.tick(tilted + scout::kLaserTiltSettleMs - 1 - r.now);
+  CHECK_EQ(r.car.runningSeq(), 2u);
+  r.tick();  // settled: now it counts
+  CHECK_SENT(r, "DONE,2,OBST,-1,-1," + std::to_string(r.now - started));
+  CHECK_EQ(r.car.runningSeq(), 0u);
+
+  r.rx("TILT,3,10");  // the same angle again doesn't move the servo or restart the wait
+  r.rx("MOVE,4,30,0,0,500");
+  CHECK_SENT(r, "ACK,3,10", "ACK,4", "DONE,4,OBST,-1,-1,0");
+}
+
+TEST(laser_codes_never_stop_a_move) {
+  {  // -2: no sensor answers
+    Booted r;
+    r.tick(10);
+    CHECK_EQ(r.car.laserCm(), scout::kLaserMissing);
+    r.take();
+    r.rx("MOVE,1,30,0,0,300");
+    r.tick(300);
+    CHECK_SENT(r, "ACK,1", "DONE,1,TIME,-1,-1,300");
+  }
+  {  // -3: a chip that isn't a VL53L1X
+    Rig r(true);
+    r.hw.laser.present = true;
+    r.hw.laser.modelId = 0xEEAA;
+    r.tick(1000);
+    CHECK_EQ(r.car.laserCm(), scout::kLaserOtherChip);
+    r.take();
+    r.rx("MOVE,1,30,0,0,300");
+    r.tick(300);
+    CHECK_SENT(r, "ACK,1", "DONE,1,TIME,-1,-1,300");
+  }
+  {  // -1: nothing in range
+    LaserFitted r(50);
+    r.hw.laser.status = 4;
+    r.tick(scout::kLaserHoldMs + scout::kLaserPeriodMs);
+    CHECK_EQ(r.car.laserCm(), scout::kLaserNoReading);
+    r.take();
+    r.rx("MOVE,1,30,0,0,300");
+    r.tick(300);
+    CHECK_SENT(r, "ACK,1", "DONE,1,TIME,-1,-1,300");
+  }
+}
+
+TEST(laser_is_only_checked_while_vx_is_positive) {
+  const char* moves[] = {"MOVE,1,-50,0,0,500", "MOVE,1,0,50,0,500", "MOVE,1,0,-50,0,500",
+                         "MOVE,1,0,0,50,500", "MOVE,1,0,0,0,500"};
+  for (const char* body : moves) {
+    LaserFitted r(5);
+    CHECK_EQ(r.car.laserCm(), 5);
+    r.rx(body);
+    r.tick(499);
+    CHECK_SENT(r, "ACK,1");
+    r.tick();
+    CHECK_SENT(r, "DONE,1,TIME,-1,-1,500");
+  }
+  LaserFitted r(5);
+  r.rx("TEST,2,163,150,150,300");
+  r.tick(300);
+  CHECK_SENT(r, "ACK,2", "DONE,2,TIME,-1,-1,300");
 }
 
 TEST(stop_halts_at_once_and_reports_the_running_move) {

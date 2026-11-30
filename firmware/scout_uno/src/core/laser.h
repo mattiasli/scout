@@ -18,6 +18,11 @@ const int16_t kLaserNoReading = -1;  // nothing in range, or nothing measured ye
 const int16_t kLaserMissing = -2;    // no sensor answers
 const int16_t kLaserOtherChip = -3;  // a chip answers at the address, but it isn't a VL53L1X
 
+// Whether a laser reading of `cm` with the camera at `tiltDeg` may be only the floor: it
+// is at least 3/4 of the way to where the floor is at that tilt (kLaserFloorCm in
+// config.h). Never true above level.
+bool laserSeesFloor(int16_t cm, int8_t tiltDeg);
+
 class Laser {
  public:
   Laser();

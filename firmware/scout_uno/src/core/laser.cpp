@@ -119,7 +119,23 @@ uint32_t periodTicks(const uint8_t* oscCalibrate) {
   return pll * kLaserPeriodMs * 1075UL / 1000UL;
 }
 
+static_assert(kLaserFloorFirstTilt + (kLaserFloorPoints - 1) * kLaserFloorTiltStep == 0,
+              "the floor table runs from its first tilt up to level");
+
 }  // namespace
+
+bool laserSeesFloor(int16_t cm, int8_t tiltDeg) {
+  if (tiltDeg > 0) return false;
+  int16_t from = static_cast<int16_t>(tiltDeg - kLaserFloorFirstTilt);
+  if (from < 0) from = 0;  // below the table counts as its lowest tilt
+  const uint8_t i = static_cast<uint8_t>(from / kLaserFloorTiltStep);
+  const int16_t rem = static_cast<int16_t>(from % kLaserFloorTiltStep);
+  int32_t floorCm = kLaserFloorCm[i];
+  if (i + 1 < kLaserFloorPoints) {
+    floorCm += (static_cast<int32_t>(kLaserFloorCm[i + 1]) - kLaserFloorCm[i]) * rem / kLaserFloorTiltStep;
+  }
+  return static_cast<int32_t>(cm) * 4 >= floorCm * 3;
+}
 
 Laser::Laser()
     : cm_(kLaserNoReading),

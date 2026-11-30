@@ -80,7 +80,8 @@ from scout.robot.motion import (
     turn_plan,
     turn_rate,
 )
-from scout.robot.text import ago, cm_text, heading_label, plural, reason_phrase
+from scout.robot.ranging import laser_ahead, laser_reads_floor, nearest_ahead, object_distance
+from scout.robot.text import ago, cm_text, heading_label, laser_text, plural, reason_phrase
 from scout.robot.tracker import SAME_ONE, Appearance, Choice, choose, cut_off, describe, open_picture, overlap
 
 log = logging.getLogger("scout.robot")
@@ -190,6 +191,73 @@ def _laser(tel: dict[str, Any]) -> tuple[int | None, str | None]:
     return None, _LASER_STATES.get(v, "unknown")
 
 
+@dataclass(frozen=True)
+class _Ranging:
+    """Both distance readings from one telemetry frame. ``fresh`` says whether the frame
+    was measured where the car is now, along where the camera points now."""
+
+    cm: int | None  # ultrasonic, None for no echo
+    laser: int | None  # None unless the laser reports a distance
+    laser_state: str | None  # _laser's state; None when the car has no laser sensor
+    tilt: int | None
+    fresh: bool
+
+    @property
+    def laser_floor(self) -> bool:
+        return self.laser is not None and laser_reads_floor(self.laser, self.tilt)
+
+    @property
+    def laser_ahead(self) -> int | None:
+        """The laser's reading if it is something in front, not the floor."""
+        return laser_ahead(self.laser, self.tilt)
+
+    @property
+    def nearest(self) -> int | None:
+        """The closest thing either sensor sees in front."""
+        return nearest_ahead(self.cm, self.laser, self.tilt)
+
+    def fields(self) -> dict[str, Any]:
+        """The laser's part of a result."""
+        if self.laser_state is None:
+            return {}
+        out: dict[str, Any] = {"laser_cm": self.laser if self.fresh else None}
+        if self.fresh and self.laser_floor:
+            out["laser_sees_floor"] = True
+        return out
+
+    def sentence(self) -> str:
+        """The laser's reading as a sentence, or "" when the car has no laser sensor."""
+        if self.laser_state is None:
+            return ""
+        if not self.fresh:
+            return "The laser reading wasn't ready."
+        if self.laser_state in ("ok", "no reading"):
+            text = laser_text(self.laser, floor=self.laser_floor)
+            return text[0].upper() + text[1:] + "."
+        return _LASER_TEXT[self.laser_state]
+
+
+def _laser_change(before: _Ranging, after: _Ranging) -> tuple[dict[str, Any], str]:
+    """A motion's laser readings before and after, as result fields and a sentence."""
+    if after.laser_state is None:
+        return {}, ""
+    b = before.laser if before.fresh else None
+    a = after.laser if after.fresh else None
+    fields: dict[str, Any] = {"laser_before_cm": b, "laser_after_cm": a}
+    if not after.fresh:
+        return fields, "The laser reading wasn't ready."
+    if after.laser_floor:
+        fields["laser_sees_floor"] = True
+
+    def text(v: int | None) -> str:
+        return "nothing in range" if v is None else f"{v} cm"
+
+    floor = " (the floor: the camera is tilted down)" if after.laser_floor else ""
+    if not before.fresh:
+        return fields, f"Laser {text(a)} after{floor}."
+    return fields, f"Laser {text(b)} before, {text(a)} after{floor}."
+
+
 def _clean_hello(msg: dict[str, Any]) -> dict[str, Any]:
     def text(key: str, limit: int = 32) -> str | None:
         return clean_text(msg.get(key), limit) or None
@@ -245,6 +313,9 @@ class _Car:
     telemetry: dict[str, Any] = field(default_factory=dict)
     tel_at: float | None = None  # monotonic
     tel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    # Telemetry that arrives after this (monotonic) with the car standing still was
+    # measured where the car is now, along where the camera points now (_ranging_fresh).
+    ranging_from: float = 0.0
     events: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=20))
     uno_ok: bool = False
     settings: CarSettings | None = None
@@ -986,7 +1057,10 @@ class Robot:
             f"Front distance {cm} cm." if cm is not None else "No echo ahead (nothing within range)."
         )
         laser_cm, laser_state = _laser(tel)
-        if laser_state is not None:
+        laser_floor = laser_cm is not None and laser_reads_floor(laser_cm, _opt_int(tel.get("tilt")))
+        if laser_floor:
+            parts.append(f"Laser distance {laser_cm} cm, which is the floor: the camera is tilted down.")
+        elif laser_state is not None:
             parts.append(_LASER_TEXT[laser_state].format(cm=laser_cm))
         if not car.uno_ok:
             parts.append("The motor board isn't answering.")
@@ -1012,6 +1086,8 @@ class Robot:
         if laser_state is not None:
             data["laser_cm"] = laser_cm
             data["laser_sensor"] = laser_state
+            if laser_floor:
+                data["laser_sees_floor"] = True
         if car.follow is not None:
             data["follow"] = self._follow_status(car)
         if car.ota_state:
@@ -1046,21 +1122,25 @@ class Robot:
             if light is not None:
                 await self._set_light(car, link, light)
             jpeg, w, h = await self._snap(car, link, res, self.config.look_quality)
-            cm = car.telemetry.get("cm")
+            r = await self._await_ranging(car, self.config.ranging_wait_s)
             level = car.light if car.light is not None else car.telemetry.get("light")
         light_text = "off" if not level else f"at {level} %"
         clamped = ""
         if tilt is not None and applied_tilt is not None and applied_tilt != tilt:
             # The motor board clamps the tilt to its safe range and reports what it applied.
             clamped = f" The camera can't tilt past {applied_tilt}°, so it stopped there."
+        laser = r.sentence()
         return ActionResult(
             {
                 "resolution": f"{w}x{h}",
-                "distance_cm": cm,
+                "distance_cm": r.cm,
+                **r.fields(),
                 "tilt_deg": applied_tilt,
                 "light": level,
-                "summary": f"Picture taken ({w}x{h}). Front distance {cm_text(cm)}, camera tilt "
-                f"{applied_tilt if applied_tilt is not None else '?'}°, light {light_text}.{clamped}",
+                "summary": f"Picture taken ({w}x{h}). Front distance {cm_text(r.cm)} (ultrasonic)."
+                + (f" {laser}" if laser else "")
+                + f" Camera tilt {applied_tilt if applied_tilt is not None else '?'}°, light {light_text}."
+                + clamped,
             },
             [jpeg],
         )
@@ -1074,9 +1154,14 @@ class Robot:
         vx, vy, wz = direction_velocity(direction, speed)
 
         async def body(car: _Car, link: CarLink, settings: CarSettings) -> ActionResult:
+            before = self._ranging(car)
             out = await self._timed(car, link, "move", ms, vx=vx, vy=vy, wz=wz)
+            after = await self._await_ranging(car, self.config.ranging_after_move_s)
+            laser_fields, laser = _laser_change(before, after)
             est = estimate(vx, vy, wz, out.ms, settings, layout=self.config.pwm_layout)
-            phrase = reason_phrase(out.reason, out.cm_start, out.cm_end, out.ms)
+            phrase = reason_phrase(
+                out.reason, out.cm_start, out.cm_end, out.ms, after.laser_ahead if after.fresh else None
+            )
             data = {
                 "result": phrase,
                 "reason": out.reason,
@@ -1087,9 +1172,10 @@ class Robot:
                 "estimated_cm": round(est.distance_cm, 1),
                 "distance_before_cm": out.cm_start,
                 "distance_after_cm": out.cm_end,
+                **laser_fields,
                 "summary": f"Moved {direction.replace('_', ' ')} for {out.ms} ms (about "
                 f"{est.distance_cm:.0f} cm): {phrase}. Front distance {cm_text(out.cm_start)} before, "
-                f"{cm_text(out.cm_end)} after.",
+                f"{cm_text(out.cm_end)} after (ultrasonic)." + (f" {laser}" if laser else ""),
             }
             return await self._maybe_look(car, link, data, look)
 
@@ -1104,7 +1190,11 @@ class Robot:
         speed = _int_arg("speed", speed, 20, 100)
 
         async def body(car: _Car, link: CarLink, settings: CarSettings) -> ActionResult:
+            before = self._ranging(car)
             t = await self._turn(car, link, settings, degrees, speed, clockwise=direction == "right")
+            after = await self._await_ranging(car, self.config.ranging_after_move_s)
+            laser_fields, _ = _laser_change(before, after)
+            laser = after.sentence()
             phrase = reason_phrase(t.reason, t.cm_start, t.cm_end, t.ms)
             data = {
                 "result": phrase,
@@ -1117,8 +1207,9 @@ class Robot:
                 "moves": t.moves,
                 "distance_before_cm": t.cm_start,
                 "distance_after_cm": t.cm_end,
+                **laser_fields,
                 "summary": f"Turned {direction} about {t.degrees:.0f}° of {degrees}° requested: {phrase}. "
-                f"Front distance now {cm_text(t.cm_end)}.",
+                f"Front distance now {cm_text(t.cm_end)} (ultrasonic)." + (f" {laser}" if laser else ""),
             }
             return await self._maybe_look(car, link, data, look)
 
@@ -1134,9 +1225,14 @@ class Robot:
         ms = _int_arg("ms", ms, 100, 3000)
 
         async def body(car: _Car, link: CarLink, settings: CarSettings) -> ActionResult:
+            before = self._ranging(car)
             out = await self._timed(car, link, "move", ms, vx=vx, vy=vy, wz=wz)
+            after = await self._await_ranging(car, self.config.ranging_after_move_s)
+            laser_fields, laser = _laser_change(before, after)
             est = estimate(vx, vy, wz, out.ms, settings, layout=self.config.pwm_layout)
-            phrase = reason_phrase(out.reason, out.cm_start, out.cm_end, out.ms)
+            phrase = reason_phrase(
+                out.reason, out.cm_start, out.cm_end, out.ms, after.laser_ahead if after.fresh else None
+            )
             data = {
                 "result": phrase,
                 "reason": out.reason,
@@ -1152,8 +1248,10 @@ class Robot:
                 },
                 "distance_before_cm": out.cm_start,
                 "distance_after_cm": out.cm_end,
+                **laser_fields,
                 "summary": f"Drove {out.ms} ms (about {est.forward_cm:.0f} cm forward, {est.right_cm:.0f} cm "
-                f"right, {est.clockwise_deg:.0f}° clockwise): {phrase}.",
+                f"right, {est.clockwise_deg:.0f}° clockwise): {phrase}. Front distance "
+                f"{cm_text(out.cm_end)} (ultrasonic)." + (f" {laser}" if laser else ""),
             }
             return await self._maybe_look(car, link, data, look)
 
@@ -1232,13 +1330,22 @@ class Robot:
                 jpeg, w, h = await self._snap(car, link, res, cfg.capture_quality, cfg.capture_timeout_s)
             finally:
                 car.capturing = False
-            cm = car.telemetry.get("cm")
+            r = await self._await_ranging(car, cfg.ranging_wait_s)
+        laser_cm = r.laser if r.fresh else None
         if capture_id is None:
             capture_id = await asyncio.to_thread(self._captures.create, car_id, user_id)
         entry, count = await asyncio.to_thread(
-            self._captures.add_photo, capture_id, jpeg, width=w, height=h, note=note, cm=cm
+            self._captures.add_photo,
+            capture_id,
+            jpeg,
+            width=w,
+            height=h,
+            note=note,
+            cm=r.cm,
+            laser_cm=laser_cm,
         )
         small = await asyncio.to_thread(preview, jpeg, max_width=cfg.preview_width)
+        laser = r.sentence()
         return ActionResult(
             {
                 "capture_id": capture_id,
@@ -1246,9 +1353,11 @@ class Robot:
                 "photo_count": count,
                 "width": w,
                 "height": h,
-                "distance_cm": cm,
+                "distance_cm": r.cm,
+                **r.fields(),
                 "summary": f"Saved photo {count} ({w}x{h}) to capture {capture_id}. The picture shown is a "
-                "small preview; the full-size photos are in the capture download.",
+                "small preview; the full-size photos are in the capture download."
+                + (f" {laser}" if laser else ""),
             },
             [small],
             capture_id=capture_id,
@@ -1303,8 +1412,9 @@ class Robot:
             label = normalise_label(target)
         async with self._exclusive(car_id, cancels="none") as (car, link, _settings):
             jpeg, w, h = await self._snap(car, link, res, cfg.look_quality)
+            r = await self._await_ranging(car, cfg.ranging_wait_s)
             tilt = _opt_int(car.telemetry.get("tilt"))
-            cm = car.telemetry.get("cm")
+            cm = r.cm
         detector = await self._acquire_detector("Finding objects")
         try:
             detections = await asyncio.to_thread(detector.detect, jpeg)
@@ -1328,6 +1438,14 @@ class Robot:
             }
             for n, d in enumerate(found, 1)
         ]
+        # The laser measures what is in the middle of the picture, so the boxes over the
+        # middle are marked; with more than one, the nearest of them is what it measured.
+        laser = r.laser_ahead if r.fresh else None
+        middle: list[int] = []
+        if laser is not None:
+            middle = [n for n, d in enumerate(found, 1) if d.x0 < 0.5 < d.x1 and d.y0 < 0.5 < d.y1]
+            for n in middle:
+                listing[n - 1]["over_laser"] = True
         what = label or "object"
         if found:
             counts = ", ".join(f"{n} {d['label']} ({d['direction']})" for n, d in enumerate(listing, 1))
@@ -1335,6 +1453,13 @@ class Robot:
                 f"Found {plural(len(found), what)}, numbered left to right: {counts}. To follow one, call "
                 f"follow with pick set to its number (within {cfg.follow_pick_valid_s / 60:g} minutes)."
             )
+            if middle:
+                where = (
+                    f"number {middle[0]} is"
+                    if len(middle) == 1
+                    else f"numbers {' and '.join(str(n) for n in middle)} are"
+                )
+                summary += f" The laser reads {laser} cm to the middle of the picture, where {where}."
         else:
             summary = f"No {what} found in the picture. Turn, tilt or move and try again."
         return ActionResult(
@@ -1342,6 +1467,7 @@ class Robot:
                 "resolution": f"{w}x{h}",
                 "found": listing,
                 "distance_cm": cm,
+                **r.fields(),
                 "tilt_deg": tilt,
                 "summary": summary,
             },
@@ -1731,6 +1857,7 @@ class Robot:
         return item
 
     async def _ack(self, car: _Car, link: CarLink, t: str, what: str, **fields: Any) -> dict[str, Any]:
+        tilt_before = _opt_int(car.telemetry.get("tilt"))
         pending = await self._send_request(car, link, t, **fields)
         try:
             try:
@@ -1741,6 +1868,12 @@ class Robot:
             pending.close()
         if not isinstance(reply, dict) or reply.get("t") != "ack":
             raise CarError(f"{car.name} answered {what} with something unexpected.")
+        if t == "tilt":
+            tilt_after = _opt_int(reply.get("deg"))
+            if tilt_after is None or tilt_after != tilt_before:
+                # The laser tilts with the camera: readings from before it got there are
+                # along the old line of sight.
+                car.ranging_from = max(car.ranging_from, time.monotonic() + self.config.laser_settle_s)
         return reply
 
     async def _set_light(self, car: _Car, link: CarLink, level: int) -> int:
@@ -1796,6 +1929,7 @@ class Robot:
                 raise CarError(f"{name} answered the move with something unexpected. It was told to stop.")
         finally:
             car.moving = False
+            car.ranging_from = max(car.ranging_from, time.monotonic())
             if pending is not None:
                 pending.close()
         reason = reply.get("reason")
@@ -1853,6 +1987,39 @@ class Robot:
         res = car.hello.get("max_res")
         return res if isinstance(res, str) and res in RESOLUTIONS else "svga"
 
+    @staticmethod
+    def _ranging_fresh(car: _Car) -> bool:
+        """Whether the latest telemetry came after the car last moved or tilted, with the
+        car standing still."""
+        return car.tel_at is not None and car.tel_at >= car.ranging_from and not car.telemetry.get("moving")
+
+    def _ranging(self, car: _Car) -> _Ranging:
+        tel = car.telemetry
+        laser, state = _laser(tel)
+        return _Ranging(
+            cm=_cm(tel.get("cm")),
+            laser=laser,
+            laser_state=state,
+            tilt=_opt_int(tel.get("tilt")),
+            fresh=self._ranging_fresh(car),
+        )
+
+    async def _await_ranging(self, car: _Car, wait: float) -> _Ranging:
+        """Both distance readings, after waiting up to ``wait`` seconds for telemetry
+        measured since the car last moved or tilted (``fresh`` is False if none came)."""
+        deadline = time.monotonic() + wait
+        while True:
+            car.tel_event.clear()
+            if self._ranging_fresh(car):
+                break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            with suppress(TimeoutError):
+                async with asyncio.timeout(left):
+                    await car.tel_event.wait()
+        return self._ranging(car)
+
     async def _fresh_cm(self, car: _Car, max_age: float = 1.5) -> int | None:
         """The front distance from telemetry no older than ``max_age`` (waits up to 2 s)."""
         if car.tel_at is None or time.monotonic() - car.tel_at > max_age:
@@ -1889,15 +2056,22 @@ class Robot:
             if beh.interrupted:
                 break
             jpeg, _w, _h = await self._snap(car, link, "vga", cfg.look_quality)
+            r = await self._await_ranging(car, cfg.ranging_after_move_s)
+            if i == 0:
+                cm = r.cm
             # Label with the planned heading: the estimate only differs by millisecond rounding.
             nominal = i * step
-            tiles.append((jpeg, f"{heading_label(nominal)} · {cm_text(cm)}"))
+            label = f"{heading_label(nominal)} · {cm_text(cm)}"
+            if r.fresh and r.laser is not None:
+                label += f" · laser {r.laser} cm" + (" (floor)" if r.laser_floor else "")
+            tiles.append((jpeg, label))
             shots.append(
                 {
                     "view": i + 1,
                     "heading_deg": round(nominal),
                     "direction": heading_label(nominal),
                     "distance_cm": cm,
+                    **r.fields(),
                 }
             )
         if beh.interrupted:
@@ -1927,8 +2101,8 @@ class Robot:
             summary = (
                 f"{name} turned a full circle to the right and took {plural(len(tiles), 'picture')}, "
                 f"one every {step:.0f}°. The grid reads left to right, top to bottom; each label is the "
-                "direction relative to where it started and the front distance. It is facing roughly "
-                "the way it started."
+                "direction relative to where it started, the front distance (ultrasonic) and the "
+                "laser's distance to the middle of the picture. It is facing roughly the way it started."
             )
         else:
             why = result.removeprefix("stopped early: ")
@@ -1949,7 +2123,8 @@ class Robot:
     ) -> ActionResult:
         cfg = self.config
         name = settings.name
-        radius = await self._fresh_cm(car)
+        r = await self._await_ranging(car, cfg.ranging_wait_s)
+        radius, radius_from = object_distance(r.cm, r.laser if r.fresh else None, r.tilt)
         nearest = max(cfg.orbit_min_cm, settings.obst_cm + 5)
         if radius is None:
             raise CarError(
@@ -1989,6 +2164,8 @@ class Robot:
                     car.capturing = False
                 if capture_id is None:
                     capture_id = await asyncio.to_thread(self._captures.create, car.car_id, user_id)
+                now = self._ranging(car)
+                laser_cm = now.laser if now.fresh else None
                 entry, _count = await asyncio.to_thread(
                     self._captures.add_photo,
                     capture_id,
@@ -1998,8 +2175,16 @@ class Robot:
                     note=f"orbit {i + 1}/{photos}",
                     cm=cm,
                     heading_deg=i * step,
+                    laser_cm=laser_cm,
                 )
-                saved.append({"photo": entry["file"], "heading_deg": round(i * step, 1), "distance_cm": cm})
+                shot: dict[str, Any] = {
+                    "photo": entry["file"],
+                    "heading_deg": round(i * step, 1),
+                    "distance_cm": cm,
+                }
+                if now.laser_state is not None:
+                    shot["laser_cm"] = laser_cm
+                saved.append(shot)
                 thumbs.append(
                     (await asyncio.to_thread(preview, jpeg, max_width=320), f"{i + 1} · {i * step:.0f}°")
                 )
@@ -2020,7 +2205,8 @@ class Robot:
         result = stopped or "completed"
         if stopped is None:
             summary = (
-                f"{name} circled the object at about {radius} cm and saved {plural(len(saved), 'photo')} to "
+                f"{name} circled the object at about {radius} cm (measured with the {radius_from}) and saved "
+                f"{plural(len(saved), 'photo')} to "
                 f"capture {capture_id}, one every {step:.0f}°. The picture is a contact sheet; the full-size "
                 "photos are in the capture download."
             )
@@ -2036,6 +2222,7 @@ class Robot:
                 "photo_count": len(saved),
                 "photos_planned": photos,
                 "radius_cm": radius,
+                "radius_from": radius_from,
                 "step_deg": round(step, 1),
                 "direction": direction,
                 "photos": saved,
@@ -2055,10 +2242,10 @@ class Robot:
         step: float,
         direction: TurnDirection,
     ) -> tuple[str | None, int | None]:
-        """One orbit step: (why the orbit must stop or None, the front distance after it).
+        """One orbit step: (why the orbit must stop or None, the distance to the object after it).
 
-        The distance is the motor board's reading at the end of the step's last move; the
-        car stands still after it, so it is the distance where the next photo is taken.
+        The distance is measured once the step's last move has ended (``_orbit_distance``);
+        the car stands still after it, so it is the distance where the next photo is taken.
         """
         cfg = self.config
         plan = orbit_step(
@@ -2076,25 +2263,34 @@ class Robot:
             out = await self._timed(car, link, "move", mv.ms, vx=mv.vx, vy=mv.vy, wz=mv.wz)
             if out.reason != "time":
                 return reason_phrase(out.reason, out.cm_start, out.cm_end, out.ms), out.cm_end
-        cm = out.cm_end if out is not None else None
+        cm, nearest = await self._orbit_distance(car, out)
         # The circle is centred on the object's front surface, so the far side of anything
         # with depth comes closer than ``radius``; the correction backs the car onto the
         # circle. Only a reading below half the radius can't be that, so something has come
         # in between. After correcting, nothing may stay within the obstacle distance.
-        if cm is not None and cm < radius // 2:
-            return f"stopped early: something came within {cm} cm", cm
+        if nearest is not None and nearest < radius // 2:
+            return f"stopped early: something came within {nearest} cm", cm
         if cfg.orbit_correct_radius and not beh.interrupted:
             fix = radius_correction(cm, radius, settings)
             if fix is not None:
                 out = await self._timed(car, link, "move", fix.ms, vx=fix.vx, vy=fix.vy, wz=fix.wz)
                 if out.reason != "time":
                     return reason_phrase(out.reason, out.cm_start, out.cm_end, out.ms), out.cm_end
-                cm = out.cm_end
-        if cm is not None and cm < max(settings.obst_cm, radius // 2):
-            return f"stopped early: something came within {cm} cm", cm
+                cm, nearest = await self._orbit_distance(car, out)
+        if nearest is not None and nearest < max(settings.obst_cm, radius // 2):
+            return f"stopped early: something came within {nearest} cm", cm
         if beh.interrupted:
             return f"stopped early: {beh.reason}", cm
         return None, cm
+
+    async def _orbit_distance(self, car: _Car, out: _Outcome | None) -> tuple[int | None, int | None]:
+        """After an orbit move: the distance to the object, measured the way the radius was
+        (``object_distance``), and the nearest thing either sensor sees."""
+        r = await self._await_ranging(car, self.config.ranging_after_move_s)
+        cm = r.cm if r.fresh else (out.cm_end if out is not None else None)
+        laser = r.laser if r.fresh else None
+        distance, _ = object_distance(cm, laser, r.tilt)
+        return distance, nearest_ahead(cm, laser, r.tilt)
 
     def _follow_status(self, car: _Car) -> dict[str, Any]:
         f = car.follow or {}
@@ -2382,9 +2578,10 @@ class Robot:
                                            "width": round(det.width, 2), "height": round(det.height, 2),
                                            "score": round(det.score, 2)}  # fmt: skip
                     beh.ready.set()
+                    ranges = self._ranging(car)
                     step = follow_plan(
                         det,
-                        car.telemetry.get("cm"),
+                        ranges.nearest,
                         settings,
                         hfov_deg=cfg.camera_hfov_deg,
                         tilt_deg=info["tilt"],
@@ -2393,6 +2590,7 @@ class Robot:
                         hold=None
                         if checking is None
                         else f"not driving until it's sure this is the {label}, as {checking.why}",
+                        laser_cm=ranges.laser_ahead if ranges.fresh else None,
                     )
                 else:
                     misses += 1
@@ -2418,7 +2616,7 @@ class Robot:
                     info["state"] = "searching"
                     beh.ready.set()
                     found_step = search.next_step(
-                        car.telemetry.get("cm"),
+                        self._ranging(car).nearest,
                         settings,
                         tilt_deg=info["tilt"],
                         tilt_scale=cfg.camera_tilt_scale,
@@ -2461,6 +2659,8 @@ class Robot:
                     if step.moves:
                         await link.fire("move", on_reply, vx=step.vx, vy=0, wz=step.wz, ms=step.ms)
                         info["moves"] = info.get("moves", 0) + 1
+                        # Distances measured before it ends are from somewhere else.
+                        car.ranging_from = max(car.ranging_from, time.monotonic() + step.ms / 1000)
                 finally:
                     car.lock.release()
                 if det is not None:  # where it should be once the car has turned

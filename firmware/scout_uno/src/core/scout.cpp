@@ -46,6 +46,7 @@ Scout::Scout()
       minPwm_(kMinPwmDefault),
       linkMs_(kLinkDefaultMs),
       tilt_(0),
+      tiltChangedMs_(0),
       lastRxMs_(0),
       nextTelMs_(0) {
   motion_.seq = 0;
@@ -64,7 +65,8 @@ void Scout::begin(uint32_t now, uint8_t resetFlags) {
   hw::setDriverEnabled(true);
   motion_.seq = 0;
 
-  setTilt(0);
+  tiltChangedMs_ = now;  // the servo may start out anywhere
+  setTilt(0, now);
   lastRxMs_ = now;
   nextTelMs_ = now + kTelemetryPeriodMs;
 
@@ -85,7 +87,7 @@ void Scout::update(uint32_t now) {
     const char* reason = 0;
     if (now - motion_.startMs >= motion_.durationMs) {
       reason = kTime;
-    } else if (motion_.watchObstacle && obstacleAt(ranger_.cm())) {
+    } else if (motion_.watchObstacle && (obstacleAt(ranger_.cm()) || laserObstacle(now))) {
       reason = kObst;
     } else if (now - lastRxMs_ >= linkMs_) {
       reason = kLink;
@@ -118,7 +120,7 @@ void Scout::dispatch(uint32_t now) {
   } else if (parser_.is(kStop)) {
     onStop(seq, now);
   } else if (parser_.is(kTilt)) {
-    onTilt(seq);
+    onTilt(seq, now);
   } else if (parser_.is(kConf)) {
     onConf(seq);
   } else if (parser_.is(kTest)) {
@@ -190,13 +192,13 @@ void Scout::onStop(uint16_t seq, uint32_t now) {
   reportEnd(ended, kStop, now);
 }
 
-void Scout::onTilt(uint16_t seq) {
+void Scout::onTilt(uint16_t seq, uint32_t now) {
   int32_t deg;
   if (!intArgs(&deg, 1)) {
     sendErr(seq, kErrArgs);
     return;
   }
-  setTilt(clampTilt(deg));
+  setTilt(clampTilt(deg), now);
   sendAck(seq, tilt_);
 }
 
@@ -240,7 +242,7 @@ void Scout::start(uint16_t seq, const MotorOutput& out, uint16_t durationMs, boo
                   uint32_t now) {
   const Motion replaced = halt();
   const int16_t cm = ranger_.cm();
-  const bool blocked = watchObstacle && obstacleAt(cm);
+  const bool blocked = watchObstacle && (obstacleAt(cm) || laserObstacle(now));
   if (!blocked) {
     output(out);
     motion_.seq = seq;
@@ -274,7 +276,18 @@ void Scout::output(const MotorOutput& out) {
 
 bool Scout::obstacleAt(int16_t cm) const { return cm >= 0 && cm < obstacleCm_; }
 
-void Scout::setTilt(int8_t deg) {
+// The laser looks where the camera looks. Its reading counts as an obstacle when it is
+// under the stop distance, can't be just the floor at this tilt, and was taken after the
+// servo got to the tilt. DONE still reports the ultrasonic distances.
+bool Scout::laserObstacle(uint32_t now) const {
+  const int16_t cm = laser_.cm();
+  if (cm <= 0 || cm >= obstacleCm_) return false;
+  if (now - tiltChangedMs_ < kLaserTiltSettleMs) return false;
+  return !laserSeesFloor(cm, tilt_);
+}
+
+void Scout::setTilt(int8_t deg, uint32_t now) {
+  if (deg != tilt_) tiltChangedMs_ = now;  // the same angle again doesn't move the servo
   tilt_ = deg;
   hw::writeServo(tiltPulseUs(deg));
 }

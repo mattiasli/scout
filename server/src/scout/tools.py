@@ -84,7 +84,10 @@ camera and drive it with short moves that stop by themselves.
 - Mecanum wheels let Scout move sideways and diagonally without turning.
 - The camera faces forward only and sits about 10-15 cm above the floor, so you see the \
 world from a cat's height.
-- The distance sensor faces forward only. Forward moves stop for obstacles; sideways and \
+- Two distance sensors face forward. The ultrasonic one, low on the front, has a wide beam. \
+The laser sits next to the camera and tilts with it, so it measures the distance to whatever \
+is in the middle of the picture: to about 3 m, within 1-2 cm. Tilted down, it measures the \
+floor. Forward moves stop by themselves when either sees something close; sideways and \
 backward moves are blind, so keep them short.
 - Every move is short and bounded ({MOVE_MS[0]}-{MOVE_MS[1]} ms). Turns are approximate \
 because there is no gyroscope, so check with look.
@@ -170,8 +173,9 @@ TOOLS: list[ToolSpec] = [
         title="Car status",
         description=(
             "Check Scout without moving it: whether the car is online, what it is doing, the latest "
-            "readings (front distance in cm, camera tilt, light, WiFi signal) and who is driving. "
-            "Doesn't need the driver lock, so it's a good first call."
+            "readings (front distance in cm from the ultrasonic sensor, the laser's distance to what "
+            "the camera points at, camera tilt, light, WiFi signal) and who is driving. Doesn't need "
+            "the driver lock, so it's a good first call."
         ),
         needs_lock=False,
         read_only=True,
@@ -184,8 +188,9 @@ TOOLS: list[ToolSpec] = [
             "so you see the room from a cat's height. Optionally tilt the camera first "
             f"({_span(TILT)} degrees from level, positive is up) and set the light "
             f"({_span(LIGHT)}); both stay as set afterwards. Sizes: small 320x240, medium 640x480 "
-            "(default), large 800x600. Returns the picture and the distance to whatever is "
-            "straight ahead."
+            "(default), large 800x600. Returns the picture, the ultrasonic front distance and the "
+            "laser's distance to whatever is in the middle of the picture (tilt the camera to aim "
+            "it; laser_sees_floor says when it only reaches the floor)."
         ),
         properties={
             "tilt": _int(TILT, "Camera tilt in degrees from level, positive is up. Leave out to keep it."),
@@ -199,12 +204,13 @@ TOOLS: list[ToolSpec] = [
         title="Move",
         description=(
             "Drive in a straight line for a short, fixed time; the car stops by itself. Mecanum wheels "
-            "let Scout go sideways (left, right) and diagonally without turning. Only the front has a "
-            "distance sensor: forward moves stop for obstacles, but sideways and backward moves are "
-            f"blind, so keep those short (300-800 ms) and look first. ms is {_span(MOVE_MS)}; start "
-            "with about 500-1000 ms and check where you ended up. speed is "
-            f"{_span(SPEED)} percent (default {MOVE_SPEED_DEFAULT}). Returns why the move ended "
-            "(time, obstacle, stopped, ...) and the distance ahead before and after."
+            "let Scout go sideways (left, right) and diagonally without turning. Only the front has "
+            "distance sensors: forward moves stop when the ultrasonic sensor or the laser sees "
+            "something close, but sideways and backward moves are blind, so keep those short "
+            f"(300-800 ms) and look first. ms is {_span(MOVE_MS)}; start with about 500-1000 ms and "
+            f"check where you ended up. speed is {_span(SPEED)} percent (default "
+            f"{MOVE_SPEED_DEFAULT}). Returns why the move ended (time, obstacle, stopped, ...) and "
+            "the distances ahead before and after, from both sensors."
         ),
         properties={
             "direction": _enum(DIRECTIONS, "Which way to go, relative to where the camera points."),
@@ -222,7 +228,8 @@ TOOLS: list[ToolSpec] = [
             f"number of degrees ({_span(TURN_DEGREES)}). There is no gyroscope, so the angle is "
             "estimated from timing and can be off, especially on carpet: check with look (or pass "
             "look=true) and correct with a small turn if needed. speed is "
-            f"{_span(SPEED)} percent (default {TURN_SPEED_DEFAULT})."
+            f"{_span(SPEED)} percent (default {TURN_SPEED_DEFAULT}). Returns the distances ahead "
+            "afterwards, from both sensors."
         ),
         properties={
             "direction": _enum(SIDES, "Which way to turn."),
@@ -240,7 +247,7 @@ TOOLS: list[ToolSpec] = [
             f"and rotation (wz), each {_span(VELOCITY)} percent. vx > 0 is forward, vy > 0 is to the "
             "right, wz > 0 turns clockwise. Use it for curves or diagonals at a custom angle; for "
             "plain moves and turns, move and turn are easier. Only forward motion is watched by the "
-            f"distance sensor, so keep anything else short. ms is {_span(MOVE_MS)}."
+            f"distance sensors, so keep anything else short. ms is {_span(MOVE_MS)}."
         ),
         properties={
             "vx": _int(VELOCITY, "Forward (+) or back (-), percent."),
@@ -276,9 +283,10 @@ TOOLS: list[ToolSpec] = [
             "Turn to the right on the spot through a full circle, taking a picture at each step "
             f"(views {_span(LOOK_AROUND_VIEWS)}, default {LOOK_AROUND_VIEWS_DEFAULT}, so "
             f"{360 // LOOK_AROUND_VIEWS_DEFAULT} degrees apart). Returns them as one labelled grid, "
-            "left to right and top to bottom, each labelled with its direction from the start and "
-            "the distance ahead. Use it to get your bearings or search a room. Takes several "
-            "seconds. The car ends up roughly facing where it started."
+            "left to right and top to bottom, each labelled with its direction from the start, the "
+            "ultrasonic distance ahead and the laser's distance to the middle of the picture. Use it "
+            "to get your bearings or search a room. Takes several seconds. The car ends up roughly "
+            "facing where it started."
         ),
         properties={
             "views": _int(
@@ -292,7 +300,8 @@ TOOLS: list[ToolSpec] = [
         description=(
             "Save a high-quality photo into a capture that the user can download as a zip from the "
             "Scout website. Leave capture_id out to start a new capture, or pass the capture_id from "
-            "an earlier result to add another photo to it. Returns a preview and the download link."
+            "an earlier result to add another photo to it. Returns a preview and the download link. "
+            "The laser's distance to the middle of the picture is saved with the photo."
         ),
         properties={
             "capture_id": {
@@ -316,7 +325,9 @@ TOOLS: list[ToolSpec] = [
             f"{ORBIT_PHOTOS_DEFAULT}). The photos suit photogrammetry, for example building a 3D model "
             "in Blender. First place the object in the middle of the picture, about 30-50 cm ahead "
             "(the car refuses if it is closer than about 20 cm or further than 150 cm), with free "
-            "floor around it. direction left strafes to the left, circling the object clockwise seen "
+            "floor around it. It measures the distance with the laser when the laser is on the "
+            "object, otherwise with the ultrasonic sensor (radius_from says which). direction left "
+            "strafes to the left, circling the object clockwise seen "
             "from above. Saves everything to a downloadable capture and returns previews and the "
             "download link. Takes a while."
         ),
@@ -332,7 +343,9 @@ TOOLS: list[ToolSpec] = [
             "Take a picture and find the objects in it with the object detector (people, cats, dogs, "
             "balls, chairs and the rest of the 80 COCO classes). Returns the picture with each one "
             "boxed and numbered left to right, and a list with each one's class, how sure the "
-            "detector is, its direction from straight ahead and its box. Pass target to keep one "
+            "detector is, its direction from straight ahead and its box. Boxes over the middle of the "
+            "picture are marked over_laser, and laser_cm is the laser's distance to the middle, so "
+            "you learn how far away that object is. Pass target to keep one "
             "class only. Use it before follow: look at the picture, decide which one is the person "
             f"or thing you want, and call follow with pick set to its number ({_span(PICK)}). The "
             "numbers stay valid for 2 minutes. Sizes: small 320x240, medium 640x480 (default), "
@@ -360,7 +373,9 @@ TOOLS: list[ToolSpec] = [
             "one, otherwise about 1.2 m from a person and 60 cm from anything else. The distance is "
             "judged from the target's size in the picture, taking a person to be an adult (by the "
             "width of their head and shoulders) and anything else to be about the size of a cat, so "
-            "it is rough for a child, a big dog or an object. To change it while following, call "
+            "it is rough for a child, a big dog or an object. When the target covers the middle of "
+            "the picture and the laser's reading roughly agrees with its size, the laser's distance "
+            "is used instead, which is accurate. To change it while following, call "
             "follow again with pick (from follow_view) and the new distance_cm. When the target goes "
             "out of sight it searches: it "
             "turns towards the side it went out, tilts if it went out at the top or bottom, or "
@@ -370,7 +385,7 @@ TOOLS: list[ToolSpec] = [
             "it in view (a coat on a hook taken for a person), it only turns and tilts until it has "
             "seen it clearly a few "
             "times or you confirm by calling follow with its number from follow_view. "
-            "It never drives forward towards anything the distance sensor sees close "
+            "It never drives forward towards anything the distance sensors see close "
             "by, and the car is slow, so it can't keep up with someone walking. It runs in the "
             "background: the call returns once it has locked on, with the picture it locked on in "
             "(the target in a green box), and it follows for up to `seconds` "

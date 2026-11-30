@@ -74,7 +74,7 @@ Out-of-range or malformed requests are rejected and change nothing:
 | Reason | Meaning |
 |---|---|
 | `TIME` | Ran for the full `ms` |
-| `OBST` | Stopped (or never started) because something was closer than the `OBST` distance ahead. Only checked while `vx > 0` |
+| `OBST` | Stopped (or never started) because the ultrasonic sensor or the laser saw something closer than the `OBST` distance ahead (see below for when the laser counts). Only checked while `vx > 0`. `cm_start` and `cm_end` are still the ultrasonic's readings, so after a laser stop `cm_end` can be well above `OBST` |
 | `STOP` | Stopped by a `STOP` request |
 | `LINK` | No valid frame from the host for `LINKMS` ms, so the UNO assumed the host is gone |
 | `NEW` | Replaced by a newer `MOVE` or `TEST` |
@@ -90,15 +90,31 @@ so it measures to whatever the camera points at. It's a distance in cm, or a cod
 
 UNO firmware from before the laser sensor sends only the first seven `TEL` args, and hosts
 take a missing `laser` to mean there is no laser sensor. `TEL` now has all 8 args a frame
-can carry, so another field needs another message. The laser reading doesn't stop moves;
-the `OBST` check uses the ultrasonic distance only.
+can carry, so another field needs another message.
+
+The laser also stops forward moves, but it tilts with the camera, so with the camera
+tilted down it sees the floor. A laser reading counts for `OBST` only when all of these
+hold:
+
+- It is a distance (`1` cm or more), not a code, and below `OBST`.
+- It can't be just the floor. What the laser reads off a bare floor at tilt `-40`, `-30`,
+  `-20`, `-10` and `0` is 18, 24, 34, 56 and 150 cm, with straight lines in between
+  (whole cm, rounded down). A reading at least 3/4 of that distance may be the floor
+  and doesn't count. Above level the laser never sees the floor.
+- The tilt last changed at least 500 ms ago, so the servo has got there and the sensor
+  has measured from the new angle. A `TILT` to the angle the servo already has doesn't
+  restart the wait.
+
+The host (server/src/scout/robot/ranging.py) uses the same floor table and the same
+integer arithmetic.
 
 ## Rules the UNO always enforces
 
 - The motor driver outputs stay disabled from power-on until the shift register holds all
   zeros. Only then is `BOOT` sent.
 - Every movement ends by itself after its `ms`.
-- A forward move doesn't start, or stops, when the front distance is below `OBST`.
+- A forward move doesn't start, or stops, when the front distance is below `OBST`: the
+  ultrasonic reading, or a laser reading that counts (see above).
 - While anything is moving, a silent host for `LINKMS` ms stops it. Hosts send `PING` at
   least every 300 ms.
 - A frame that fails any check never moves anything.
