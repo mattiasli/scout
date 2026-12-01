@@ -11,9 +11,10 @@
   <pre class="secret"><code>{{ new_key }}</code></pre>
   <h3>Put it on the car</h3>
   <ol>
-    <li>Power the car on, join its setup WiFi network (<code>Scout-Setup-</code> and four letters or digits) and open the setup page that appears.</li>
-    <li>Enter your WiFi, the server address <code>{{ car_socket_url }}</code> and this key, then save.</li>
-    <li>The car restarts, connects and shows up as online here within a few seconds.</li>
+    <li>Put the car in setup mode. A new car with nothing saved starts in it. A car that has been set up before: switch it on, wait a few seconds, then press the <strong>RESET</strong> button on the camera board once. The white light gives two short, dim blinks every two seconds.</li>
+    <li>Join its setup WiFi network (<code>Scout-Setup-</code> and four letters or digits) and open the setup page that appears, or go to <code>http://4.3.2.1</code>.</li>
+    <li>Under <strong>Car key</strong>, paste this key and press <strong>Save key</strong>. For a new car, also add your WiFi and the server address <code>{{ car_socket_url }}</code>.</li>
+    <li>Press <strong>Save and restart</strong>. The car connects and shows up as online here within a few seconds.</li>
   </ol>
   <p>To try the server without the car, run the simulator from the <code>server</code> folder:</p>
   <pre><code>uv run scout-sim --url {{ car_socket_url }} --key {{ new_key }}</code></pre>

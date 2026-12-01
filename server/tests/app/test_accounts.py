@@ -188,13 +188,17 @@ def test_cars_keys_and_settings(store: Store) -> None:
     assert default is not None and default.car_id == "scout-1"
 
 
-def test_bootstrap_car_key_is_applied(store: Store) -> None:
+def test_bootstrap_car_key_adds_the_car_once(store: Store) -> None:
     key = "fake-bootstrap-car-key-0123456789"
     store.ensure_car_key("scout-1", key)
     assert store.car_id_for_key(key) == "scout-1"
-    store.rotate_car_key("scout-1")
     store.ensure_car_key("scout-1", key)
     assert store.car_id_for_key(key) == "scout-1"
+    # A key made on the admin page survives the next start.
+    new_key = store.rotate_car_key("scout-1")
+    store.ensure_car_key("scout-1", key)
+    assert store.car_id_for_key(new_key) == "scout-1"
+    assert store.car_id_for_key(key) is None
     assert len(store.list_cars()) == 1
 
 

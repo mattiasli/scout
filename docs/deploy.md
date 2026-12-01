@@ -88,7 +88,7 @@ Optional:
 | Variable | Value |
 |---|---|
 | `SCOUT_BOOTSTRAP_TOKEN` | An MCP token for you that works without signing in to the website. Handy for a first test; you can remove it later. |
-| `SCOUT_BOOTSTRAP_CAR_KEY` | A car key. At every start Scout makes sure car `scout-1` exists with this key. Leave it out to make car keys on the admin page instead. |
+| `SCOUT_BOOTSTRAP_CAR_KEY` | A car key. If there is no car `scout-1` yet, Scout adds it with this key when it starts. A key made later on the admin page replaces it for good. Leave it out to make car keys on the admin page instead. |
 
 To make a random value for the secret key, the bootstrap token or the car key, run this
 on your own computer and paste the output:
