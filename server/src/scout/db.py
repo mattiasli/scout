@@ -517,14 +517,12 @@ class Store:
         return plain
 
     def ensure_car_key(self, car_id: str, key: str, *, name: str = "Scout") -> None:
-        """Make sure ``car_id`` exists and accepts ``key`` (used for SCOUT_BOOTSTRAP_CAR_KEY)."""
-        car_row = self._one("SELECT key_hash FROM cars WHERE car_id = ?", (car_id,))
-        if car_row is None:
+        """Add ``car_id`` with ``key`` if there is no such car yet (used for
+        SCOUT_BOOTSTRAP_CAR_KEY). A car that exists keeps its key: once a new key has been
+        made on the admin page, the car has that one, and a restart must not take it away."""
+        if self._one("SELECT 1 FROM cars WHERE car_id = ?", (car_id,)) is None:
             self.add_car(car_id, name, key=key)
             log.info("Added car %s from SCOUT_BOOTSTRAP_CAR_KEY", car_id)
-        elif not same_secret(car_row["key_hash"], hash_secret(key)):
-            self.rotate_car_key(car_id, key=key)
-            log.info("Set the key of car %s from SCOUT_BOOTSTRAP_CAR_KEY", car_id)
 
     def car_id_for_key(self, key: str) -> str | None:
         if not key or len(key) > 200:
